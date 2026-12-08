@@ -31,14 +31,16 @@ Finish the [Microsoft Windows Dev Config Standard](https://github.com/microsoft/
 .\ReviewPC.RunAll.ps1 -AfterMicrosoft
 ```
 
-This installs Chrome and LM Studio and sets your Git name and email. It uses your existing global Git identity where available and prompts for missing values. The add-on skips the baseline toolchain installs, debloat, OneDrive removal, default browser and taskbar changes, notification changes, and power tweaks.
+This runs Win11Debloat, removes OneDrive, and applies the usual browser, taskbar, notification, developer, and power preferences. It uses your existing global Git identity where available and prompts for missing values. It skips re-enabling long paths and the taskbar's End Task option when they are already enabled for the relevant profile. Win11Debloat still applies its standard preset, which includes some settings Microsoft also configures.
+
+The default app list includes Chrome, Visual Studio 2022 Community, Miniconda, LM Studio, Ollama, CPU-Z, HWMonitor, CrystalDiskMark, VLC, and Notepad++. Git, VS Code, Windows Terminal, PowerToys, uv, Node.js LTS, and Python are covered by Microsoft. Use the explicit `python` option if you also need the older 3.12.0 runtime.
 
 Use `-Apps` to replace the default list. On ARM64, the mode installs with WinGet or the existing direct installers and audits the selected apps. On x64 it uses the existing Chocolatey packages, plus a standalone installer if you select Python 3.12.0. That Python option installs alongside Microsoft's Python without changing PATH.
 
 ```powershell
 .\ReviewPC.RunAll.ps1 -AfterMicrosoft -Apps chrome,lmstudio,ollama
 .\ReviewPC.RunAll.ps1 -AfterMicrosoft -Apps lmstudio,vs2022,cpu-z,hwmonitor,crystaldiskmark
-.\ReviewPC.RunAll.ps1 -AfterMicrosoft -Apps @()  # Git identity only
+.\ReviewPC.RunAll.ps1 -AfterMicrosoft -Apps @()  # Windows customization and Git identity only
 ```
 
 Available IDs are `chrome`, `lmstudio`, `ollama`, `python` (3.12.0), `vs2022`, `miniconda`, `cpu-z`, `hwmonitor`, `crystaldiskmark`, `vlc`, and `notepadpp`.

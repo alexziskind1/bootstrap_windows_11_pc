@@ -10,7 +10,8 @@
 
 param(
   [string]$GitUserName,
-  [string]$GitUserEmail
+  [string]$GitUserEmail,
+  [switch]$AfterMicrosoft
 )
 
 # Import common utilities
@@ -31,7 +32,9 @@ Write-Host "[Finish] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Starting finish
 # 1) Set Chrome as default via DefaultApps.xml
 Write-Host "[Finish] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Checking for DefaultApps.xml..."
 $defaultApps = Join-Path $ScriptRoot 'DefaultApps.xml'
-if (Test-Path $defaultApps) {
+if ($AfterMicrosoft -and -not (Resolve-ReviewPCAppPath -App (Get-ReviewPCApp -Id 'chrome'))) {
+  Write-Host '[Finish] Chrome is absent. Skipping the default browser change.' -ForegroundColor Yellow
+} elseif (Test-Path $defaultApps) {
   Write-Host "[Finish] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Importing DefaultApps.xml (Chrome as default)..."
   try {
     Dism /Online /Import-DefaultAppAssociations:$defaultApps | Out-Null
@@ -225,7 +228,10 @@ try {
   }
   
   Write-Host "[Finish] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Configuring development settings..."
-  Set-ReviewPCRegistry HKLM 'SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' 1
+  $fileSystemKey = 'SYSTEM\CurrentControlSet\Control\FileSystem'
+  if (-not $AfterMicrosoft -or (Get-ItemPropertyValue -LiteralPath "HKLM:\$fileSystemKey" -Name 'LongPathsEnabled' -ErrorAction SilentlyContinue) -ne 1) {
+    Set-ReviewPCRegistry HKLM $fileSystemKey 'LongPathsEnabled' 1
+  }
   Set-ReviewPCRegistry HKLM 'SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' 'AllowAllTrustedApps' 1
   Set-ReviewPCRegistry HKLM 'SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' 'AllowDevelopmentWithoutDevLicense' 1
   

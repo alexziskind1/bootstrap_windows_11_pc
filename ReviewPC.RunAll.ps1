@@ -20,8 +20,8 @@
     -Silent        => hides debloat prompts (default on)
     -SkipAudit     => do not run the post-install ARM64 audit at the end
     -GitUserName / -GitUserEmail => skip the Git prompts (for unattended / SSH runs)
-    -AfterMicrosoft => add only selected apps and Git identity after Microsoft Windows Dev Config
-    -Apps          => replace the AfterMicrosoft app list (defaults to chrome,lmstudio)
+    -AfterMicrosoft => run the full customization with a smaller app list after Microsoft Windows Dev Config
+    -Apps          => replace the AfterMicrosoft app list
 #>
 
 param(
@@ -34,7 +34,8 @@ param(
   [AllowEmptyCollection()]
   [ValidateSet('chrome', 'lmstudio', 'ollama', 'python', 'vs2022', 'miniconda',
                'cpu-z', 'hwmonitor', 'crystaldiskmark', 'vlc', 'notepadpp')]
-  [string[]]$Apps = @('chrome', 'lmstudio')
+  [string[]]$Apps = @('chrome', 'vs2022', 'miniconda', 'lmstudio', 'ollama',
+                     'cpu-z', 'hwmonitor', 'crystaldiskmark', 'vlc', 'notepadpp')
 )
 
 # Import common utilities
@@ -45,11 +46,10 @@ if (-not $AfterMicrosoft -and $PSBoundParameters.ContainsKey('Apps')) {
   throw '-Apps requires -AfterMicrosoft.'
 }
 
-# App installers need elevation. Git-only setup can run as the current user.
-if (-not $AfterMicrosoft) {
-  Ensure-Admin -ScriptName "RunAll"
-} elseif ($Apps.Count -gt 0) {
+if ($AfterMicrosoft) {
   Ensure-Admin -ScriptName "RunAll" -InvocationArguments $PSBoundParameters
+} else {
+  Ensure-Admin -ScriptName "RunAll"
 }
 
 # Set execution policy for session
@@ -105,55 +105,55 @@ try {
   $InstallScript = Join-Path $ScriptRoot "ReviewPC.Install.ps1"
   $FinishScript = Join-Path $ScriptRoot "ReviewPC.FinishSetup.ps1"
 
-  if ($AfterMicrosoft) {
-    $selectedApps = @($Apps | Sort-Object -Unique)
-    if ($selectedApps.Count -gt 0) {
-      & $InstallScript -AppIds $selectedApps
-      if (-not $SkipAudit -and (Test-ReviewPCIsArm64)) {
-        & (Join-Path $ScriptRoot 'Test-ReviewPCArm64v2.ps1') -AppIds $selectedApps
-        if ($LASTEXITCODE -ne 0) { throw "ARM64 audit failed (exit $LASTEXITCODE)." }
-      }
-    }
-    Set-ReviewPCGitConfig @GitConfig -ScriptPrefix 'RunAll' -ThrowOnFailure
-    Write-Host '[RunAll] AfterMicrosoft setup completed.' -ForegroundColor Green
-    return
-  }
-
   # ---------------------------
   # 1) Run Win11Debloat (SAFE FLAGS)
   # ---------------------------
   Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Running Win11 Debloat..." -ForegroundColor Cyan
   $debloatArgs = @{ Silent = [bool]$Silent }
   if ($SysprepMode) { $debloatArgs.SysprepMode = $true }
+  if ($AfterMicrosoft) { $debloatArgs.AfterMicrosoft = $true }
   
-  Invoke-ReviewPCScript -ScriptPath $DebloatScript -ScriptName "Win11Debloat" -Arguments $debloatArgs
-  Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Win11 Debloat completed." -ForegroundColor Green
+  $debloatError = $null
+  try {
+    Invoke-ReviewPCScript -ScriptPath $DebloatScript -ScriptName "Win11Debloat" -Arguments $debloatArgs -ThrowOnFailure:$AfterMicrosoft
+    Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Win11 Debloat completed." -ForegroundColor Green
+  } catch {
+    $debloatError = $_
+    Write-Warning "[RunAll] Win11Debloat failed: $($_.Exception.Message)"
+  }
 
   # ---------------------------
   # 2) Remove OneDrive completely
   # ---------------------------
   Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Running OneDrive Removal..." -ForegroundColor Cyan
-  Invoke-ReviewPCScript -ScriptPath $OneDriveScript -ScriptName "OneDrive Removal"
+  Invoke-ReviewPCScript -ScriptPath $OneDriveScript -ScriptName "OneDrive Removal" -ThrowOnFailure:$AfterMicrosoft
   Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - OneDrive Removal completed." -ForegroundColor Green
+  if ($debloatError) { throw $debloatError }
 
   # ---------------------------
   # 3) Install applications
   # ---------------------------
   Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Running App Installation..." -ForegroundColor Cyan
-  $installArgs = @{}
-  if ($GitConfig.UserName) { $installArgs.GitUserName = $GitConfig.UserName }
-  if ($GitConfig.UserEmail) { $installArgs.GitUserEmail = $GitConfig.UserEmail }
-  Invoke-ReviewPCScript -ScriptPath $InstallScript -ScriptName "App Installation" -Arguments $installArgs
+  if ($AfterMicrosoft) {
+    $selectedApps = @($Apps | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
+    if ($selectedApps.Count -gt 0) { & $InstallScript -AppIds $selectedApps }
+    Set-ReviewPCGitConfig @GitConfig -ScriptPrefix 'RunAll' -ThrowOnFailure
+  } else {
+    $installArgs = @{ GitUserName = $GitConfig.UserName; GitUserEmail = $GitConfig.UserEmail }
+    Invoke-ReviewPCScript -ScriptPath $InstallScript -ScriptName "App Installation" -Arguments $installArgs
+  }
   Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - App Installation completed." -ForegroundColor Green
 
   # ---------------------------
   # 4) Finish setup (Chrome default, pins, notifications, tweaks)
   # ---------------------------
   Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Running Finish Setup..." -ForegroundColor Cyan
-  $finishArgs = @{}
-  if ($GitConfig.UserName) { $finishArgs.GitUserName = $GitConfig.UserName }
-  if ($GitConfig.UserEmail) { $finishArgs.GitUserEmail = $GitConfig.UserEmail }
-  Invoke-ReviewPCScript -ScriptPath $FinishScript -ScriptName "Finish Setup" -Arguments $finishArgs
+  $finishArgs = if ($AfterMicrosoft) {
+    @{ AfterMicrosoft = $true }
+  } else {
+    @{ GitUserName = $GitConfig.UserName; GitUserEmail = $GitConfig.UserEmail }
+  }
+  Invoke-ReviewPCScript -ScriptPath $FinishScript -ScriptName "Finish Setup" -Arguments $finishArgs -ThrowOnFailure:$AfterMicrosoft
   Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Finish Setup completed." -ForegroundColor Green
 
   # ---------------------------
@@ -162,8 +162,13 @@ try {
   $auditExit = 0
   if ($SkipAudit) {
     Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Skipping post-install audit (-SkipAudit)." -ForegroundColor Yellow
+  } elseif ($AfterMicrosoft -and $selectedApps.Count -eq 0) {
+    Write-Host '[RunAll] No additional apps requested. Skipping app audit.' -ForegroundColor Cyan
   } elseif (-not (Test-ReviewPCIsArm64)) {
     Write-Host "[RunAll] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - $(Get-ReviewPCArch) host: the ARM64 audit does not apply, skipping." -ForegroundColor Cyan
+  } elseif ($AfterMicrosoft) {
+    & (Join-Path $ScriptRoot 'Test-ReviewPCArm64v2.ps1') -AppIds $selectedApps
+    if ($LASTEXITCODE -ne 0) { throw "ARM64 audit failed (exit $LASTEXITCODE)." }
   } else {
     $AuditScript = Join-Path $ScriptRoot "Test-ReviewPCArm64v2.ps1"
     if (Test-Path $AuditScript) {

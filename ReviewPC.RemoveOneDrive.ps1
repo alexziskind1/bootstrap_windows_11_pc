@@ -6,8 +6,7 @@
   Windows-on-ARM (arm64v2): This step is ARCH-AGNOSTIC. OneDrive is an in-box
   Windows provisioned package whose uninstaller paths (System32/SysWOW64
   OneDriveSetup.exe) and winget uninstall both work identically on x64 and
-  ARM64 hosts. No per-architecture changes are required. (Note: the Debloat
-  step also removes OneDrive; this is a belt-and-suspenders cleanup.)
+  ARM64 hosts. No per-architecture changes are required.
 #>
 
 # Import common utilities
@@ -34,6 +33,7 @@ try {
   Write-Host "[RemoveOneDrive] Attempting winget uninstall..." -ForegroundColor DarkGray
   try {
     winget uninstall --id Microsoft.OneDrive -e --silent
+    if ($LASTEXITCODE -ne 0) { throw "winget exited with code $LASTEXITCODE." }
     Write-Host "[RemoveOneDrive] winget uninstall succeeded." -ForegroundColor Green
   } catch {
     Write-Host "[RemoveOneDrive] winget uninstall failed, trying built-in uninstaller..." -ForegroundColor Yellow

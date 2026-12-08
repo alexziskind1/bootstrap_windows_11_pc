@@ -13,7 +13,8 @@
 
 param(
   [switch]$SysprepMode,
-  [switch]$Silent = $true
+  [switch]$Silent = $true,
+  [switch]$AfterMicrosoft
 )
 
 # Import common utilities
@@ -36,10 +37,7 @@ try {
   $debloatArgs = @(
     "-RunDefaults",                # Base recommended tweaks (non-destructive)
     # Targeted removals (keep App Installer/winget intact)
-    "-RemoveOneDrive",
     "-RemoveGamingApps", 
-    "-RemoveCommApps",
-    "-RemoveW11Outlook",
     # UI/ads/telemetry cleanup
     "-DisableCopilot",
     "-DisableTelemetry",
@@ -57,6 +55,13 @@ try {
     "-ClearStartAllUsers",         # We'll apply our own pins later
     "-CreateRestorePoint"
   )
+
+  if ($AfterMicrosoft -and -not $SysprepMode) {
+    $endTaskKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings'
+    if ((Get-ItemPropertyValue -LiteralPath $endTaskKey -Name 'TaskbarEndTask' -ErrorAction SilentlyContinue) -eq 1) {
+      $debloatArgs = @($debloatArgs | Where-Object { $_ -ne '-EnableEndTask' })
+    }
+  }
 
   # Add optional flags based on parameters
   if ($SysprepMode) { $debloatArgs += "-Sysprep" }
@@ -77,6 +82,17 @@ try {
   Remove-Item $launcher -Force -ErrorAction SilentlyContinue
   if ($code -ne 0) { throw "Win11Debloat exited with code $code (see $env:TEMP\Win11Debloat\Logs)" }
   Write-Host "[Debloat] Win11Debloat finished successfully." -ForegroundColor Green
+
+  # These apps are outside the current default removal list. Remove them
+  # after the preset runs to preserve the previous targeted cleanup.
+  $communicationApps = @('Microsoft.OutlookForWindows', 'Microsoft.windowscommunicationsapps')
+  foreach ($app in $communicationApps) {
+    Get-AppxPackage -AllUsers -Name $app |
+      Remove-AppxPackage -AllUsers -ErrorAction Stop
+  }
+  Get-AppxProvisionedPackage -Online |
+    Where-Object { $_.DisplayName -in $communicationApps } |
+    Remove-AppxProvisionedPackage -Online -ErrorAction Stop | Out-Null
 
 } catch {
   Write-Warning "[Debloat] Win11Debloat error: $($_.Exception.Message)"

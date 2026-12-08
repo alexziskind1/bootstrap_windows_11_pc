@@ -222,7 +222,8 @@ function Invoke-ReviewPCScript {
     # Named parameters for the script, splatted: @{ GitUserName = '...' },
     # @{ Silent = $true }. (An array cannot carry parameter names - passed
     # as-is it binds whole to the first positional parameter.)
-    [hashtable]$Arguments = @{}
+    [hashtable]$Arguments = @{},
+    [switch]$ThrowOnFailure
   )
 
   if (Test-ReviewPCPath $ScriptPath) {
@@ -232,10 +233,12 @@ function Invoke-ReviewPCScript {
       Write-Host "[RunAll] $ScriptName completed." -ForegroundColor Green
       return $true
     } catch {
+      if ($ThrowOnFailure) { throw }
       Write-Warning "[RunAll] $ScriptName failed: $($_.Exception.Message)"
       return $false
     }
   } else {
+    if ($ThrowOnFailure) { throw "$ScriptName script not found at $ScriptPath." }
     Write-Host "[RunAll] Skipping $ScriptName (not found at $ScriptPath)" -ForegroundColor Yellow
     return $false
   }
