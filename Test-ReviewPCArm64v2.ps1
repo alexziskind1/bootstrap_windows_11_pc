@@ -40,7 +40,8 @@
 [CmdletBinding()]
 param(
   [ValidateSet('Live','DryRun')]
-  [string]$Mode = 'Live'
+  [string]$Mode = 'Live',
+  [string[]]$AppIds
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,8 +100,7 @@ $Items = Get-ReviewPCAppCatalog
 # Completeness closure check (arm64v2).
 #
 # Enforces the "no app left unaudited" invariant for the whole suite:
-#   * Every app the installer's ARM64 path references (via `$Results +=
-#     @{ Id='...'; ... }` in ReviewPC.Install.ps1) must have a catalog entry.
+#   * Every app in the ARM64 installer table must have a catalog entry.
 #     If a future editor adds an app to the ARM install path but forgets to
 #     add an ARM-equivalent entry to Get-ReviewPCAppCatalog, the audit would
 #     otherwise silently skip it; we FAIL instead of skipping.
@@ -122,11 +122,10 @@ function Get-ReviewPCInstallerArmIds {
   $ids = @()
   try {
     if ($InstallScript -and (Test-Path -LiteralPath $InstallScript)) {
-      foreach ($l in (Get-Content -LiteralPath $InstallScript)) {
-        # Matches:  $Results += @{ Id='chrome'; Ok=... }
-        if ($l -match '\$Results\s*\+=\s*@\{[^}]*\bId\s*=\s*''([^'']+)''') {
-          $ids += $Matches[1]
-        }
+      $source = Get-Content -LiteralPath $InstallScript -Raw
+      $table = [regex]::Match($source, '(?ms)^  \$armInstallers = \[ordered\]@\{(.*?)^  \}')
+      foreach ($entry in [regex]::Matches($table.Groups[1].Value, '(?m)^    ''([^'']+)''\s*=\s*\{')) {
+        $ids += $entry.Groups[1].Value
       }
     }
   } catch {
@@ -163,7 +162,12 @@ function Test-ReviewPCCatalogComplete {
       $errs++
     }
   }
-  foreach ($id in (Get-ReviewPCInstallerArmIds)) {
+  $installerIds = @(Get-ReviewPCInstallerArmIds)
+  if ($installerIds.Count -eq 0) {
+    Write-Host '[FAIL][completeness] Could not find the ARM64 installer table.' -ForegroundColor Red
+    $errs++
+  }
+  foreach ($id in $installerIds) {
     if (-not ($list | Where-Object { $_.Id -eq $id })) {
       Write-Host "[FAIL][completeness] ReviewPC.Install.ps1 ARM path installs app '$id' but it has NO catalog entry (no auditable ARM equivalent). Add it to Get-ReviewPCAppCatalog." -ForegroundColor Red
       $errs++
@@ -175,6 +179,12 @@ function Test-ReviewPCCatalogComplete {
 $completenessFails = Test-ReviewPCCatalogComplete -CatalogItems $Items
 if ($completenessFails -gt 0) {
   Write-Host "[FAIL][completeness] $completenessFails catalog completeness violation(s) found. See messages above." -ForegroundColor Red
+}
+
+if ($PSBoundParameters.ContainsKey('AppIds')) {
+  $unknownIds = @($AppIds | Where-Object { $_ -notin $Items.Id })
+  if ($unknownIds.Count -gt 0) { throw "Unknown audit app IDs: $($unknownIds -join ', ')." }
+  $Items = @($Items | Where-Object { $_.Id -in $AppIds })
 }
 
 if ($Mode -eq 'DryRun') {

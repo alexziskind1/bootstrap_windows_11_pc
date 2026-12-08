@@ -23,6 +23,26 @@ Set-ExecutionPolicy Bypass -Scope Process -Force
 .\ReviewPC.RunAll.ps1
 ```
 
+### After Microsoft Windows Dev Config
+
+Finish the [Microsoft Windows Dev Config Standard](https://github.com/microsoft/WindowsDeveloperConfig/tree/main/windows-dev-config) setup, including any reboot. Then run the add-on from your Windows account:
+
+```powershell
+.\ReviewPC.RunAll.ps1 -AfterMicrosoft
+```
+
+This installs Chrome and LM Studio and sets your Git name and email. It uses your existing global Git identity where available and prompts for missing values. The add-on skips the baseline toolchain installs, debloat, OneDrive removal, default browser and taskbar changes, notification changes, and power tweaks.
+
+Use `-Apps` to replace the default list. On ARM64, the mode installs with WinGet or the existing direct installers and audits the selected apps. On x64 it uses the existing Chocolatey packages, plus a standalone installer if you select Python 3.12.0. That Python option installs alongside Microsoft's Python without changing PATH.
+
+```powershell
+.\ReviewPC.RunAll.ps1 -AfterMicrosoft -Apps chrome,lmstudio,ollama
+.\ReviewPC.RunAll.ps1 -AfterMicrosoft -Apps lmstudio,vs2022,cpu-z,hwmonitor,crystaldiskmark
+.\ReviewPC.RunAll.ps1 -AfterMicrosoft -Apps @()  # Git identity only
+```
+
+Available IDs are `chrome`, `lmstudio`, `ollama`, `python` (3.12.0), `vs2022`, `miniconda`, `cpu-z`, `hwmonitor`, `crystaldiskmark`, `vlc`, and `notepadpp`.
+
 ### Optional Parameters
 - `-SysprepMode` - Apply debloat to Default profile (affects new users)
 - `-Silent` - Hide debloat prompts (default: true)
@@ -69,7 +89,7 @@ All scripts create timestamped logs in the `logs/` subdirectory for troubleshoot
 ## Requirements
 - Windows 11
 - PowerShell 5.1 or later
-- Administrator privileges (automatically requested)
+- Administrator privileges for app installation and system changes (automatically requested)
 
 ---
 

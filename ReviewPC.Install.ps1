@@ -19,9 +19,13 @@
 [CmdletBinding()]
 param(
   [string]$GitUserName,
-  [string]$GitUserEmail
+  [string]$GitUserEmail,
+  [ValidateSet('chrome', 'lmstudio', 'ollama', 'python', 'vs2022', 'miniconda',
+               'cpu-z', 'hwmonitor', 'crystaldiskmark', 'vlc', 'notepadpp')]
+  [string[]]$AppIds
 )
 
+$selectedOnly = $PSBoundParameters.ContainsKey('AppIds')
 $ScriptRoot = Split-Path -Parent $PSCommandPath
 . (Join-Path $ScriptRoot "Common.Utils.ps1")
 
@@ -43,21 +47,26 @@ if ($IsArm64) {
 
 # Per-app results consumed by RunAll / reported in summary.
 $Results = @()
+$selectedX64Failed = $false
 
-# 1) Install Chocolatey if missing (arch-agnostic bootstrap; kept on ARM too)
-Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Checking for Chocolatey..."
-if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
-    Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Installing Chocolatey..." -ForegroundColor Cyan
-    try {
-        $chocoScript = 'https://community.chocolatey.org/install.ps1'
-        Invoke-Expression ((New-Object System.Net.WebClient).DownloadString($chocoScript))
-        Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Chocolatey installation completed successfully."
-    } catch {
-        Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - ERROR installing Chocolatey: $($_.Exception.Message)" -ForegroundColor Red
-        throw
-    }
-} else {
-    Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Chocolatey already installed."
+# The full suite bootstraps Chocolatey on both architectures. The smaller
+# selection needs it only for x64 packages.
+if (-not $selectedOnly -or (-not $IsArm64 -and ($AppIds -ne 'python'))) {
+  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Checking for Chocolatey..."
+  if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
+      Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Installing Chocolatey..." -ForegroundColor Cyan
+      try {
+          $chocoScript = 'https://community.chocolatey.org/install.ps1'
+          Invoke-Expression ((New-Object System.Net.WebClient).DownloadString($chocoScript))
+          Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Chocolatey installation completed successfully."
+      } catch {
+          Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - ERROR installing Chocolatey: $($_.Exception.Message)" -ForegroundColor Red
+          Stop-ReviewPCLogging
+          throw
+      }
+  } else {
+      Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Chocolatey already installed."
+  }
 }
 
 # Refresh PATH for current session
@@ -65,7 +74,36 @@ Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Refreshing PAT
 $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" +
             [System.Environment]::GetEnvironmentVariable("Path","User")
 
-if (-not $IsArm64) {
+if (-not $IsArm64 -and $selectedOnly) {
+  $packages = @{
+    'chrome' = 'googlechrome'
+    'lmstudio' = 'lm-studio'
+    'ollama' = 'ollama'
+    'vs2022' = 'visualstudio2022community'
+    'miniconda' = 'miniconda3'
+    'cpu-z' = 'cpu-z'
+    'hwmonitor' = 'hwmonitor'
+    'crystaldiskmark' = 'crystaldiskmark'
+    'vlc' = 'vlc'
+    'notepadpp' = 'notepadplusplus'
+  }
+  foreach ($id in $AppIds) {
+    try {
+      if ($id -eq 'python') {
+        $pythonOk = Install-ReviewPCDownloadAndRun `
+          -Url 'https://www.python.org/ftp/python/3.12.0/python-3.12.0-amd64.exe' `
+          -FileName 'python-3.12.0-amd64.exe' -ExpectedSizeMB 20 `
+          -SilentArgs '/quiet InstallAllUsers=1 PrependPath=0 Include_launcher=0 Include_test=0'
+        if (-not $pythonOk) { throw 'Python 3.12.0 installation failed.' }
+      } else {
+        Install-ReviewPCPackage -PackageName $packages[$id] -ExtraArgs '--yes' -ThrowOnFailure
+      }
+    } catch {
+      Write-Warning "[Install] $id failed: $($_.Exception.Message)"
+      $selectedX64Failed = $true
+    }
+  }
+} elseif (-not $IsArm64) {
   # =====================================================================
   # X64 / STANDARD PATH (unchanged behavior)
   # =====================================================================
@@ -127,92 +165,98 @@ else {
     Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - ERROR: winget not found. Update 'App Installer' from the Microsoft Store and re-run; winget-based installs below will fail." -ForegroundColor Red
   }
 
-  # --- 2) Browsers ---
-  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - [ARM64] Installing browsers..." -ForegroundColor Cyan
-  $chromeOk = Install-ReviewPCWinget -PackageId "Google.Chrome"
-  if (-not $chromeOk) {
-    # winget's Chrome manifest points at Google's unversioned "latest" MSI, so
-    # its pinned hash goes stale whenever Chrome ships ahead of the manifest
-    # (0x8A150011). Fall back to that same official ARM64 MSI directly.
-    $chromeOk = Install-ReviewPCDownloadAndRun `
-                  -Url "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise_arm64.msi" `
-                  -FileName "googlechromestandaloneenterprise_arm64.msi" `
-                  -ExpectedSizeMB 100 `
-                  -SilentArgs "/qn /norestart"
+  $armInstallers = [ordered]@{
+    'chrome' = {
+      $chromeOk = Install-ReviewPCWinget -PackageId "Google.Chrome"
+      if (-not $chromeOk) {
+        # winget's Chrome manifest points at Google's unversioned "latest" MSI, so
+        # its pinned hash goes stale whenever Chrome ships ahead of the manifest
+        # (0x8A150011). Fall back to that same official ARM64 MSI directly.
+        $chromeOk = Install-ReviewPCDownloadAndRun `
+                      -Url "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise_arm64.msi" `
+                      -FileName "googlechromestandaloneenterprise_arm64.msi" `
+                      -ExpectedSizeMB 100 `
+                      -SilentArgs "/qn /norestart"
+      }
+      $chromeOk
+    }
+    'git' = {
+      Install-ReviewPCWinget -PackageId "Git.Git"
+    }
+    'vscode' = {
+      Install-ReviewPCWinget -PackageId "Microsoft.VisualStudioCode"
+    }
+    'python' = {
+      $pythonArgs = '/quiet InstallAllUsers=1 PrependPath=1 Include_test=0'
+      if ($selectedOnly) { $pythonArgs = '/quiet InstallAllUsers=1 PrependPath=0 Include_launcher=0 Include_test=0' }
+      Install-ReviewPCDownloadAndRun `
+        -Url "https://www.python.org/ftp/python/3.12.0/python-3.12.0-arm64.exe" `
+        -FileName "python-3.12.0-arm64.exe" `
+        -ExpectedSizeMB 20 `
+        -SilentArgs $pythonArgs
+    }
+    'node' = {
+      Install-ReviewPCWinget -PackageId "OpenJS.NodeJS.LTS"
+    }
+    'vs2022' = {
+      Install-ReviewPCDownloadAndRun `
+        -Url "https://aka.ms/vs/17/release/vs_community.exe" `
+        -FileName "vs_Community.exe" `
+        -ExpectedSizeMB 3 `
+        -SilentArgs "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.CoreEditor"
+    }
+    'uv' = {
+      Install-ReviewPCWinget -PackageId "astral-sh.uv"
+    }
+    'miniconda' = {
+      Install-ReviewPCDownloadAndRun `
+        -Url "https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe" `
+        -FileName "Miniconda3-latest-Windows-x86_64.exe" `
+        -ExpectedSizeMB 90 `
+        -SilentArgs "/InstallationType=JustMe /RegisterPython=0 /S /D=$env:LOCALAPPDATA\miniconda3"
+    }
+    'lmstudio' = {
+      Install-ReviewPCWinget -PackageId "ElementLabs.LMStudio"
+    }
+    'ollama' = {
+      Install-ReviewPCOllamaArm64
+    }
+    'cpu-z' = {
+      Install-ReviewPCDownloadAndExtract `
+        -Url "https://download.cpuid.com/cpu-z/arm64/cpuz-arm64_1.05.zip" `
+        -FileName "cpuz-arm64_1.05.zip" `
+        -ExpectedSizeMB 2 `
+        -ExtractTo "$env:ProgramFiles\CPU-Z"
+    }
+    'hwmonitor' = {
+      Install-ReviewPCDownloadAndExtract `
+        -Url "https://download.cpuid.com/hwmonitor/arm64/hwmonitor-arm64_1.05.zip" `
+        -FileName "hwmonitor-arm64_1.05.zip" `
+        -ExpectedSizeMB 1 `
+        -ExtractTo "$env:ProgramFiles\HWMonitor"
+    }
+    'crystaldiskmark' = {
+      Install-ReviewPCWinget -PackageId "CrystalDewWorld.CrystalDiskMark"
+    }
+    'vlc' = {
+      Install-ReviewPCWinget -PackageId "VideoLAN.VLC"
+    }
+    'notepadpp' = {
+      Install-ReviewPCWinget -PackageId "Notepad++.Notepad++"
+    }
+    'powertoys' = {
+      Install-ReviewPCWinget -PackageId "Microsoft.PowerToys"
+    }
+    'terminal' = {
+      Install-ReviewPCWinget -PackageId "Microsoft.WindowsTerminal"
+    }
   }
-  $Results += @{ Id='chrome'; Ok=$chromeOk }
-  # Install-ReviewPCWinget -PackageId "Mozilla.Firefox"   # firefox (commented out, as on x64)
-
-  # --- 3) Dev tools ---
-  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - [ARM64] Installing dev tools..." -ForegroundColor Cyan
-  $Results += @{ Id='git';  Ok=(Install-ReviewPCWinget -PackageId "Git.Git") }
-  $Results += @{ Id='vscode'; Ok=(Install-ReviewPCWinget -PackageId "Microsoft.VisualStudioCode") }
-  # Python 3.12.0 - native ARM64 installer (honors the original pinned version).
-  $Results += @{ Id='python'; Ok=(Install-ReviewPCDownloadAndRun `
-                        -Url "https://www.python.org/ftp/python/3.12.0/python-3.12.0-arm64.exe" `
-                        -FileName "python-3.12.0-arm64.exe" `
-                        -ExpectedSizeMB 20 `
-                        -SilentArgs "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0") }
-  # Node.js LTS - native arm64 MSI.
-  $Results += @{ Id='node'; Ok=(Install-ReviewPCWinget -PackageId "OpenJS.NodeJS.LTS") }
-  # Visual Studio 2022 Community. Since VS 2022 17.4 the IDE is a native ARM64
-  # app, and the bootstrapper picks the ARM64 build itself on an ARM64 host
-  # (--arch is a layout-only parameter, not valid for an install). Some
-  # auxiliary workloads still run emulated. Installed with a minimal core
-  # editor; extend with extra --add flags as needed.
-  $Results += @{ Id='vs2022'; Ok=(Install-ReviewPCDownloadAndRun `
-                        -Url "https://aka.ms/vs/17/release/vs_community.exe" `
-                        -FileName "vs_Community.exe" `
-                        -ExpectedSizeMB 3 `
-                        -SilentArgs "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.CoreEditor") }
-  # uv - native aarch64.
-  $Results += @{ Id='uv'; Ok=(Install-ReviewPCWinget -PackageId "astral-sh.uv") }
-  # Miniconda3 - documented WARN: no native Windows-ARM64 installer exists
-  # (verified live: Miniconda3-latest-Windows-arm64.exe -> HTTP 404; repo ships
-  # only Windows x86/x64). Install official x86_64 build -> runs under x64
-  # emulation. Prefer system ARM64 Python + uv/pip for new envs.
-  $Results += @{ Id='miniconda'; Ok=(Install-ReviewPCDownloadAndRun `
-                        -Url "https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe" `
-                        -FileName "Miniconda3-latest-Windows-x86_64.exe" `
-                        -ExpectedSizeMB 90 `
-                        -SilentArgs "/InstallationType=JustMe /RegisterPython=0 /S /D=$env:LOCALAPPDATA\miniconda3") }
-
-  # --- 4) AI tooling ---
-  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - [ARM64] Installing AI tooling..." -ForegroundColor Cyan
-  $Results += @{ Id='lmstudio'; Ok=(Install-ReviewPCWinget -PackageId "ElementLabs.LMStudio") }
-  # Ollama - NATIVE ARM64 zip from GitHub latest.
-  $Results += @{ Id='ollama'; Ok=(Install-ReviewPCOllamaArm64) }
-
-  # --- 5) Benchmark / monitoring trio ---
-  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - [ARM64] Installing benchmarks/monitoring..." -ForegroundColor Cyan
-  # CPU-Z / HWMonitor: native ARM64 ships as SEPARATE portable zips (no winget
-  # ARM64 coverage). URLs verified HTTP 200. If a zip version advances, update
-  # the pinned 1.05 below (HEAD check fails loudly, never silent-WARN).
-  $Results += @{ Id='cpu-z'; Ok=(Install-ReviewPCDownloadAndExtract `
-                        -Url "https://download.cpuid.com/cpu-z/arm64/cpuz-arm64_1.05.zip" `
-                        -FileName "cpuz-arm64_1.05.zip" `
-                        -ExpectedSizeMB 2 `
-                        -ExtractTo "$env:ProgramFiles\CPU-Z") }
-  $Results += @{ Id='hwmonitor'; Ok=(Install-ReviewPCDownloadAndExtract `
-                        -Url "https://download.cpuid.com/hwmonitor/arm64/hwmonitor-arm64_1.05.zip" `
-                        -FileName "hwmonitor-arm64_1.05.zip" `
-                        -ExpectedSizeMB 1 `
-                        -ExtractTo "$env:ProgramFiles\HWMonitor") }
-  $Results += @{ Id='crystaldiskmark'; Ok=(Install-ReviewPCWinget -PackageId "CrystalDewWorld.CrystalDiskMark") }
-
-  # --- 6) Media / productivity ---
-  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - [ARM64] Installing media/productivity..." -ForegroundColor Cyan
-  # Install-ReviewPCWinget -PackageId "OBSProject.OBSStudio"   # obs-studio (commented out, as on x64)
-  $Results += @{ Id='vlc';  Ok=(Install-ReviewPCWinget -PackageId "VideoLAN.VLC") }
-  # Install-ReviewPCWinget -PackageId "7zip.7zip"              # 7-Zip (commented out, as on x64)
-
-  # --- 7) Utilities ---
-  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - [ARM64] Installing utilities..." -ForegroundColor Cyan
-  $Results += @{ Id='notepadpp'; Ok=(Install-ReviewPCWinget -PackageId "Notepad++.Notepad++") }
-  $Results += @{ Id='powertoys';  Ok=(Install-ReviewPCWinget -PackageId "Microsoft.PowerToys") }
-  $Results += @{ Id='terminal';   Ok=(Install-ReviewPCWinget -PackageId "Microsoft.WindowsTerminal") }
-
-  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - All ARM64 app installs requested." -ForegroundColor Green
+  foreach ($entry in $armInstallers.GetEnumerator()) {
+    if (-not $selectedOnly -or $entry.Key -in $AppIds) {
+      $Results += @{ Id = $entry.Key; Ok = (& $entry.Value) }
+    }
+  }
+  Write-Host "[Install] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - ARM64 app installs requested." -ForegroundColor Green
 }
 
 # ---------------------------------------------------------------------
@@ -250,3 +294,6 @@ if (-not $IsArm64) {
 }
 
 Stop-ReviewPCLogging
+if ($selectedOnly -and (-not $allOk -or $selectedX64Failed)) {
+  throw 'One or more selected app installs failed. See the installation log.'
+}

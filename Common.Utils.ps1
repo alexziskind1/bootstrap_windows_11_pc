@@ -17,13 +17,39 @@
 
 # Function to ensure the script runs as Administrator
 function Ensure-Admin {
-  param([string]$ScriptName = "Script")
+  param([string]$ScriptName = "Script", [System.Collections.IDictionary]$InvocationArguments)
 
   $currentIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = New-Object Security.Principal.WindowsPrincipal($currentIdentity)
 
   if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host "[$ScriptName] Elevation required, relaunching as admin..." -ForegroundColor Yellow
+    if ($null -ne $InvocationArguments) {
+      # Preserve named switches, arrays and values containing spaces through UAC.
+      $parameters = @{}
+      foreach ($key in $InvocationArguments.Keys) {
+        $value = $InvocationArguments[$key]
+        if ($value -is [switch]) { $value = [bool]$value }
+        $parameters[$key] = $value
+      }
+      $invocation = @{ Path = $MyInvocation.PSCommandPath; Arguments = $parameters }
+      $json = ConvertTo-Json -InputObject $invocation -Depth 4 -Compress
+      $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+      $command = @"
+`$json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$payload'))
+`$invocation = ConvertFrom-Json -InputObject `$json
+`$parameters = @{}
+foreach (`$property in `$invocation.Arguments.PSObject.Properties) {
+  `$parameters[`$property.Name] = `$property.Value
+}
+& `$invocation.Path @parameters
+if (-not `$?) { exit 1 }
+"@
+      $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+      $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
+      exit $process.ExitCode
+    }
     $psi = New-Object System.Diagnostics.ProcessStartInfo "powershell"
     $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$($MyInvocation.PSCommandPath)`" " + ($MyInvocation.UnboundArguments -join ' ')
     $psi.Verb = "runas"
@@ -57,7 +83,8 @@ function Install-ReviewPCPackage {
   param(
     [Parameter(Mandatory)][string]$PackageName,
     [string]$ExtraArgs = "",
-    [string]$ScriptPrefix = "Install"
+    [string]$ScriptPrefix = "Install",
+    [switch]$ThrowOnFailure
   )
 
   Write-Host "[$ScriptPrefix] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Installing $PackageName..."
@@ -68,9 +95,11 @@ function Install-ReviewPCPackage {
     if ($LASTEXITCODE -eq 0) {
       Write-Host "[$ScriptPrefix] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - $PackageName installed successfully." -ForegroundColor Green
     } else {
+      if ($ThrowOnFailure) { throw "Chocolatey returned exit code $LASTEXITCODE for $PackageName." }
       Write-Host "[$ScriptPrefix] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - WARNING: $PackageName installation returned exit code $LASTEXITCODE" -ForegroundColor Yellow
     }
   } catch {
+    if ($ThrowOnFailure) { throw }
     Write-Host "[$ScriptPrefix] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - ERROR installing $PackageName`: $($_.Exception.Message)" -ForegroundColor Red
   }
 }
@@ -80,7 +109,8 @@ function Set-ReviewPCGitConfig {
   param(
     [Parameter(Mandatory)][string]$UserName,
     [Parameter(Mandatory)][string]$UserEmail,
-    [string]$ScriptPrefix = "Setup"
+    [string]$ScriptPrefix = "Setup",
+    [switch]$ThrowOnFailure
   )
 
   Write-Host "[$ScriptPrefix] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Configuring Git global settings..."
@@ -91,13 +121,16 @@ function Set-ReviewPCGitConfig {
 
     # Check if git is available
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+      if ($ThrowOnFailure) { throw 'Git is missing. Finish Microsoft Windows Dev Config before running this mode.' }
       Write-Host "[$ScriptPrefix] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - WARNING: Git not found in PATH. Skipping Git configuration." -ForegroundColor Yellow
       return
     }
 
     # Set git global config
     & git config --global user.name "$UserName"
+    if ($ThrowOnFailure -and $LASTEXITCODE -ne 0) { throw 'Could not set Git user.name.' }
     & git config --global user.email "$UserEmail"
+    if ($ThrowOnFailure -and $LASTEXITCODE -ne 0) { throw 'Could not set Git user.email.' }
 
     # Verify configuration
     $configName = & git config --global user.name
@@ -108,6 +141,7 @@ function Set-ReviewPCGitConfig {
     Write-Host "[$ScriptPrefix]   - user.email: $configEmail" -ForegroundColor Green
 
   } catch {
+    if ($ThrowOnFailure) { throw }
     Write-Host "[$ScriptPrefix] $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - ERROR configuring Git: $($_.Exception.Message)" -ForegroundColor Red
   }
 }

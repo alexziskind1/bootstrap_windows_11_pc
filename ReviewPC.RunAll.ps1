@@ -20,6 +20,8 @@
     -Silent        => hides debloat prompts (default on)
     -SkipAudit     => do not run the post-install ARM64 audit at the end
     -GitUserName / -GitUserEmail => skip the Git prompts (for unattended / SSH runs)
+    -AfterMicrosoft => add only selected apps and Git identity after Microsoft Windows Dev Config
+    -Apps          => replace the AfterMicrosoft app list (defaults to chrome,lmstudio)
 #>
 
 param(
@@ -27,15 +29,28 @@ param(
   [switch]$Silent = $true,
   [switch]$SkipAudit,
   [string]$GitUserName,
-  [string]$GitUserEmail
+  [string]$GitUserEmail,
+  [switch]$AfterMicrosoft,
+  [AllowEmptyCollection()]
+  [ValidateSet('chrome', 'lmstudio', 'ollama', 'python', 'vs2022', 'miniconda',
+               'cpu-z', 'hwmonitor', 'crystaldiskmark', 'vlc', 'notepadpp')]
+  [string[]]$Apps = @('chrome', 'lmstudio')
 )
 
 # Import common utilities
 $ScriptRoot = Split-Path -Parent $PSCommandPath
 . (Join-Path $ScriptRoot "Common.Utils.ps1")
 
-# Ensure running as Administrator
-Ensure-Admin -ScriptName "RunAll"
+if (-not $AfterMicrosoft -and $PSBoundParameters.ContainsKey('Apps')) {
+  throw '-Apps requires -AfterMicrosoft.'
+}
+
+# App installers need elevation. Git-only setup can run as the current user.
+if (-not $AfterMicrosoft) {
+  Ensure-Admin -ScriptName "RunAll"
+} elseif ($Apps.Count -gt 0) {
+  Ensure-Admin -ScriptName "RunAll" -InvocationArguments $PSBoundParameters
+}
 
 # Set execution policy for session
 Set-SessionExecutionPolicy
@@ -53,8 +68,17 @@ try {
   
   # Git Configuration (prompt only for what wasn't passed as a parameter)
   $emailPattern = '^[^\s@]+@[^\s@]+\.[^\s@]+$'
+  if ($AfterMicrosoft) {
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+                [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+      throw 'Git is missing. Finish Microsoft Windows Dev Config before running -AfterMicrosoft.'
+    }
+    if ([string]::IsNullOrWhiteSpace($GitUserName)) { $GitUserName = git config --global user.name }
+    if ([string]::IsNullOrWhiteSpace($GitUserEmail)) { $GitUserEmail = git config --global user.email }
+  }
   if ([string]::IsNullOrWhiteSpace($GitUserName) -or $GitUserEmail -notmatch $emailPattern) {
-    Write-Host "`nGit will be installed as part of this setup. Please provide your Git configuration:" -ForegroundColor Cyan
+    Write-Host "`nPlease provide your Git configuration:" -ForegroundColor Cyan
   }
 
   while ([string]::IsNullOrWhiteSpace($GitUserName)) {
@@ -80,6 +104,20 @@ try {
   $OneDriveScript = Join-Path $ScriptRoot "ReviewPC.RemoveOneDrive.ps1"
   $InstallScript = Join-Path $ScriptRoot "ReviewPC.Install.ps1"
   $FinishScript = Join-Path $ScriptRoot "ReviewPC.FinishSetup.ps1"
+
+  if ($AfterMicrosoft) {
+    $selectedApps = @($Apps | Sort-Object -Unique)
+    if ($selectedApps.Count -gt 0) {
+      & $InstallScript -AppIds $selectedApps
+      if (-not $SkipAudit -and (Test-ReviewPCIsArm64)) {
+        & (Join-Path $ScriptRoot 'Test-ReviewPCArm64v2.ps1') -AppIds $selectedApps
+        if ($LASTEXITCODE -ne 0) { throw "ARM64 audit failed (exit $LASTEXITCODE)." }
+      }
+    }
+    Set-ReviewPCGitConfig @GitConfig -ScriptPrefix 'RunAll' -ThrowOnFailure
+    Write-Host '[RunAll] AfterMicrosoft setup completed.' -ForegroundColor Green
+    return
+  }
 
   # ---------------------------
   # 1) Run Win11Debloat (SAFE FLAGS)
